@@ -1,0 +1,48 @@
+name: Diagnose TODOs
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths:
+      - '.github/workflows/diagnose-todo.yml'
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+      - name: Compare scan with README
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          text = Path('README.md').read_text()
+          section = text.split('### 📝 Complete TODO List', 1)[1].split('## 🤝 Contributing', 1)[0]
+          entries = set()
+          for line in section.splitlines():
+              m = re.match(r'^- \[[ xX]\] \*\*(.*?):(\d+)\*\* - (.*)$', line)
+              if m:
+                  entries.add((m.group(1), m.group(3).strip()))
+          print('README entries:', len(entries))
+          total = 0
+          missing = 0
+          for py in sorted(p for p in Path('.').rglob('*.py') if '.git' not in p.parts):
+              rel = py.as_posix()
+              try:
+                  lines = py.read_text(encoding='utf-8').splitlines()
+              except UnicodeDecodeError:
+                  continue
+              for n, line in enumerate(lines, 1):
+                  for m in re.finditer(r'#\s*TODO\b\s*:?\s*(.*)$', line):
+                      desc = m.group(1).strip()
+                      if not desc:
+                          continue
+                      total += 1
+                      if (rel, desc) not in entries:
+                          missing += 1
+                          print(f'MISSING {rel}:{n} - {desc}')
+          print('Scanned TODOs:', total, 'missing by path/description:', missing)
+          PY
