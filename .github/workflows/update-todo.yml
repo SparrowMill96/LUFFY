@@ -1,0 +1,131 @@
+name: Update TODO list
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths:
+      - '.github/workflows/update-todo.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  update-todo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+      - name: Update README TODO list
+        run: |
+          git fetch origin main:refs/remotes/origin/main
+          python - <<'PY'
+          import re
+          import subprocess
+          from pathlib import Path
+
+          readme_path = Path('README.md')
+          text = readme_path.read_text(encoding='utf-8')
+          pattern = re.compile(
+              r'(### 📝 Complete TODO List\n\n)(.*?)(\n\n## 🤝 Contributing)',
+              re.S,
+          )
+          match = pattern.search(text)
+          if not match:
+              raise SystemExit('TODO section not found')
+
+          entry_pattern = re.compile(
+              r'^- \[[ xX]\] \*\*(.*?):(\d+)\*\* - (.*)$'
+          )
+
+          class Entry:
+              def __init__(self, path, line, desc, raw=None):
+                  self.path = path
+                  self.line = int(line)
+                  self.desc = desc
+                  self.raw = raw
+
+              def render(self):
+                  if self.raw is not None:
+                      return self.raw
+                  return f'- [ ] **{self.path}:{self.line}** - {self.desc}'
+
+          entries = []
+          for line in match.group(2).splitlines():
+              m = entry_pattern.match(line)
+              if m:
+                  entries.append(Entry(m.group(1), m.group(2), m.group(3), line))
+              elif line.strip():
+                  raise SystemExit(f'Unrecognized TODO list line: {line!r}')
+
+          def scan_file(path):
+              todos = []
+              try:
+                  lines = Path(path).read_text(encoding='utf-8').splitlines()
+              except UnicodeDecodeError:
+                  return todos
+              for number, line in enumerate(lines, 1):
+                  for todo_match in re.finditer(r'#\s*TODO\b\s*:?\s*(.*)$', line):
+                      desc = todo_match.group(1).strip()
+                      if desc:
+                          todos.append((number, desc))
+              return todos
+
+          all_py = [p for p in Path('.').rglob('*.py') if '.git' not in p.parts]
+          all_todos = {}
+          for py in all_py:
+              rel = py.as_posix()
+              all_todos[rel] = scan_file(rel)
+          print(f'Scanned {len(all_py)} Python files; found {sum(map(len, all_todos.values()))} TODO comments')
+
+          changed = subprocess.check_output(
+              ['git', 'diff', '--name-only', 'origin/main...HEAD', '--', '*.py'],
+              text=True,
+          ).splitlines()
+          changed = [p for p in changed if p.endswith('.py')]
+          print('Changed Python files main-to-dev:', changed)
+
+          before_count = len(entries)
+          for path in changed:
+              old = [e for e in entries if e.path == path]
+              current = all_todos.get(path, [])
+              used = set()
+              updated = []
+              for line, desc in current:
+                  candidates = [
+                      (idx, e) for idx, e in enumerate(old)
+                      if idx not in used and e.desc == desc
+                  ]
+                  if candidates:
+                      idx, old_entry = candidates[0]
+                      used.add(idx)
+                      updated.append(Entry(path, line, old_entry.desc))
+                      print(f'  updated {path}:{line} {desc}')
+                  else:
+                      updated.append(Entry(path, line, desc))
+                      print(f'  added {path}:{line} {desc}')
+              removed = [e for idx, e in enumerate(old) if idx not in used]
+              for e in removed:
+                  print(f'  removed {path}:{e.line} {e.desc}')
+              entries = [e for e in entries if e.path != path] + updated
+
+          entries.sort(key=lambda e: (e.path, e.line))
+          new_body = '\n'.join(e.render() for e in entries)
+          updated_text = text[:match.start(2)] + new_body + text[match.end(2):]
+          readme_path.write_text(updated_text, encoding='utf-8')
+          print(f'TODO entries: {before_count} -> {len(entries)}')
+          print('Section title preserved:', '### 📝 Complete TODO List' in updated_text)
+          PY
+      - name: Commit and push README
+        run: |
+          if git diff --quiet -- README.md; then
+            echo 'README unchanged'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add README.md
+          git commit -m 'docs: update complete TODO list'
+          git push origin HEAD:dev
